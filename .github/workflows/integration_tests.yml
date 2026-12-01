@@ -153,7 +153,7 @@ jobs:
           cargo clippy --locked --target aarch64-unknown-linux-musl -p guest-agent -- -D warnings
       
       - name: Install additional packages
-        run: sudo apt-get install -y --no-install-recommends build-essential patchelf pkg-config net-tools dnsmasq iperf3 git uidmap e2fsprogs
+        run: sudo apt-get install -y --no-install-recommends build-essential patchelf pkg-config net-tools buildah dnsmasq iperf3 git uidmap e2fsprogs
       
       - name: Install passt from source
         run: |
@@ -166,13 +166,24 @@ jobs:
         run: TAG=`curl -sL https://api.github.com/repos/containers/libkrunfw/releases/latest |jq -r .tag_name` && curl -L -o /tmp/libkrunfw-aarch64.tgz https://github.com/containers/libkrunfw/releases/download/$TAG/libkrunfw-aarch64.tgz && mkdir tmp && tar xf /tmp/libkrunfw-aarch64.tgz -C tmp && sudo mv tmp/lib/aarch64-linux-gnu/* /lib/aarch64-linux-gnu
 
       - name: Clean up tests directory
-        run: rm -fr /tmp/libkrun-tests-static /tmp/libkrun-tests-ffi
+        run: rm -fr /tmp/libkrun-tests-static /tmp/libkrun-tests-ffi /tmp/libkrun-tests-netns
       
       - name: Integration tests (static)
         run: KRUN_NO_UNSHARE=1 KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-static make test FFI=0 NET=1 BLK=1 IPERF_DURATION=3 TEST_FLAGS="--keep-all --github-summary"
 
       - name: Integration tests (FFI)
         run: KRUN_NO_UNSHARE=1 KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-ffi make test FFI=1 NET=1 BLK=1 IPERF_DURATION=3 TEST_FLAGS="--keep-all --github-summary"
+
+      # The runs above disable namespace isolation because the self-hosted
+      # runners may not support `buildah unshare`. When they do, run the
+      # tests that require a private network namespace.
+      - name: Integration tests (namespace-isolated)
+        run: |
+          if ! buildah unshare -- unshare --net -- true; then
+            echo "::warning::private network namespaces unavailable; net-passt-off-subnet skipped"
+            exit 0
+          fi
+          KRUN_TEST_BASE_DIR=/tmp/libkrun-tests-netns make test FFI=0 NET=1 TEST="net-passt-off-subnet" TEST_FLAGS="--keep-all --github-summary"
 
       - name: Upload test logs
         if: always()
@@ -182,8 +193,11 @@ jobs:
           path: |
             /tmp/libkrun-tests-static/
             /tmp/libkrun-tests-ffi/
+            /tmp/libkrun-tests-netns/
             !/tmp/libkrun-tests-static/**/guest-agent
             !/tmp/libkrun-tests-static/**/rootfs
             !/tmp/libkrun-tests-ffi/**/guest-agent
             !/tmp/libkrun-tests-ffi/**/rootfs
+            !/tmp/libkrun-tests-netns/**/guest-agent
+            !/tmp/libkrun-tests-netns/**/rootfs
           if-no-files-found: ignore
