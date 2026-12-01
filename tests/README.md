@@ -58,10 +58,11 @@ macOS deliberately uses the same `-e4242` ID to exercise Darwin's proxy identifi
 reservation and rewriting.
 The guest enables `ping_group_range`; the Linux host fixture permits its mapped group
 0 and assigns the target IP only inside the runner's private network namespace.
-The normal runner sets `KRUN_TEST_PRIVATE_NETNS=1` after entering that namespace.
-If running a custom namespace wrapper with `KRUN_NO_UNSHARE=1`, set that marker
-inside the private namespace too; the fixture refuses to configure the real
-host namespace. A supplied offline rootfs must include iputils `ping`.
+The normal runner sets `KRUN_TEST_PRIVATE_NETNS` to the network namespace ID
+after entering that namespace. If a custom namespace wrapper uses
+`KRUN_NO_UNSHARE=1`, it must set that marker inside the private namespace too;
+the fixture refuses to configure the real host namespace. A supplied offline
+rootfs must include iputils `ping`.
 
 On macOS the IPv4 target defaults to an existing non-loopback host address;
 `KRUN_TEST_TSI_PING_IPV4` overrides it. IPv6 defaults to host `::1`: the fixture

@@ -552,6 +552,10 @@ pub fn test_cases() -> Vec<TestCase> {
         #[cfg(target_os = "linux")]
         TestCase::new("tsi-unix-host-close", Box::new(TestTsiUnixHostClose)),
         TestCase::new("net-passt", Box::new(TestNet::new_passt())),
+        TestCase::new(
+            "net-passt-off-subnet",
+            Box::new(TestNet::new_passt_off_subnet()),
+        ),
         TestCase::new("net-tap", Box::new(TestNet::new_tap())),
         TestCase::new("net-tap-renew", Box::new(TestTapRenew)),
         TestCase::new("net-gvproxy", Box::new(TestNet::new_gvproxy())),

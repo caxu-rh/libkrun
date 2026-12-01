@@ -149,14 +149,16 @@ fn run_single_test(
         && has_cmd("unshare");
 
     let child = if use_buildah_unshare {
+        let parent_netns = fs::read_link("/proc/self/ns/net")
+            .context("Failed to read parent network namespace")?;
         let exe = executable.display();
         let name = test_case.name;
         let dir = test_dir.display();
         Command::new("buildah")
-            .env("KRUN_TEST_PRIVATE_NETNS", "1")
+            .env("KRUN_TEST_PARENT_NETNS", parent_netns.as_os_str())
             .args(["unshare", "--", "unshare", "--net", "--", "sh", "-c"])
             .arg(format!(
-                "echo '=== namespace debug ===' >&2; id >&2; cat /proc/self/uid_map >&2; cat /proc/self/gid_map >&2; ip link >&2; ip addr add 127.0.0.1/8 dev lo && ip link set lo up; echo '=== lo setup exit: '$?' ===' >&2; ip addr >&2; echo '=== end debug ===' >&2; exec {exe} start-vm --test-case {name} --tmp-dir {dir}"
+                "export KRUN_TEST_PRIVATE_NETNS=\"$(readlink /proc/self/ns/net)\"; echo '=== namespace debug ===' >&2; id >&2; cat /proc/self/uid_map >&2; cat /proc/self/gid_map >&2; ip link >&2; ip addr add 127.0.0.1/8 dev lo && ip link set lo up; echo '=== lo setup exit: '$?' ===' >&2; ip addr >&2; echo '=== end debug ===' >&2; exec {exe} start-vm --test-case {name} --tmp-dir {dir}"
             ))
             .stdin(Stdio::piped())
             .stdout(stdout_file)
@@ -179,6 +181,7 @@ fn run_single_test(
             .stderr(log_file);
         if cfg!(target_os = "linux") {
             cmd.env("KRUN_NO_UNSHARE", "1");
+            cmd.env_remove("KRUN_TEST_PARENT_NETNS");
         }
         cmd.spawn().context("Failed to start subprocess for test")?
     };

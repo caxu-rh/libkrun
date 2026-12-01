@@ -4,6 +4,9 @@
 //! 1. Host: Start backend + TCP server
 //! 2. Guest: Connect to host TCP server (eth0 configured via DHCP by init)
 
+#[cfg(feature = "guest")]
+use std::net::Ipv4Addr;
+
 use crate::tcp_tester::TcpTester;
 use macros::{guest, host};
 
@@ -31,6 +34,10 @@ pub(crate) mod vmnet_helper;
 /// Virtio-net test with configurable backend
 pub struct TestNet {
     tcp_tester: TcpTester,
+    /// Gateway the guest's default route must use; checked from inside the
+    /// guest when set.
+    #[cfg(feature = "guest")]
+    expected_default_gateway: Option<Ipv4Addr>,
     #[cfg(feature = "host")]
     should_run: fn() -> ShouldRun,
     #[cfg(feature = "host")]
@@ -43,6 +50,8 @@ impl TestNet {
     pub fn new_passt() -> Self {
         Self {
             tcp_tester: TcpTester::new([169, 254, 2, 2].into(), 9000),
+            #[cfg(feature = "guest")]
+            expected_default_gateway: None,
             #[cfg(feature = "host")]
             should_run: passt::should_run,
             #[cfg(feature = "host")]
@@ -52,9 +61,28 @@ impl TestNet {
         }
     }
 
+    /// Passt backend variant with the gateway outside the guest's subnet, so
+    /// the default route is only reachable through the classless static
+    /// routes of DHCP option 121.
+    pub fn new_passt_off_subnet() -> Self {
+        Self {
+            tcp_tester: TcpTester::new([198, 51, 100, 1].into(), 9005),
+            #[cfg(feature = "guest")]
+            expected_default_gateway: Some(Ipv4Addr::new(198, 51, 100, 1)),
+            #[cfg(feature = "host")]
+            should_run: passt::should_run_off_subnet,
+            #[cfg(feature = "host")]
+            setup_backend: passt::setup_off_subnet_backend,
+            #[cfg(feature = "host")]
+            cleanup: None,
+        }
+    }
+
     pub fn new_tap() -> Self {
         Self {
             tcp_tester: TcpTester::new([10, 0, 0, 1].into(), 9001),
+            #[cfg(feature = "guest")]
+            expected_default_gateway: None,
             #[cfg(feature = "host")]
             should_run: tap::should_run,
             #[cfg(feature = "host")]
@@ -67,6 +95,8 @@ impl TestNet {
     pub fn new_gvproxy() -> Self {
         Self {
             tcp_tester: TcpTester::new([192, 168, 127, 254].into(), 9002),
+            #[cfg(feature = "guest")]
+            expected_default_gateway: None,
             #[cfg(feature = "host")]
             should_run: gvproxy::should_run,
             #[cfg(feature = "host")]
@@ -79,6 +109,8 @@ impl TestNet {
     pub fn new_vmnet_helper() -> Self {
         Self {
             tcp_tester: TcpTester::new([192, 168, 105, 1].into(), 9003),
+            #[cfg(feature = "guest")]
+            expected_default_gateway: None,
             #[cfg(feature = "host")]
             should_run: vmnet_helper::should_run,
             #[cfg(feature = "host")]
@@ -93,6 +125,8 @@ impl TestNet {
     pub fn new_gvproxy_long_path() -> Self {
         Self {
             tcp_tester: TcpTester::new([192, 168, 127, 254].into(), 9004),
+            #[cfg(feature = "guest")]
+            expected_default_gateway: None,
             #[cfg(feature = "host")]
             should_run: gvproxy::should_run,
             #[cfg(feature = "host")]
@@ -231,8 +265,64 @@ mod guest {
     use super::*;
     use crate::Test;
 
+    /// Gateway of the guest's default route, from `/proc/net/route`.
+    fn default_route_gateway() -> Option<Ipv4Addr> {
+        let table = std::fs::read_to_string("/proc/net/route").ok()?;
+        for line in table.lines().skip(1) {
+            let mut columns = line.split_whitespace();
+            let (
+                Some(iface),
+                Some(destination),
+                Some(gateway),
+                Some(flags),
+                Some(_),
+                Some(_),
+                Some(_),
+                Some(mask),
+            ) = (
+                columns.next(),
+                columns.next(),
+                columns.next(),
+                columns.next(),
+                columns.next(),
+                columns.next(),
+                columns.next(),
+                columns.next(),
+            )
+            else {
+                continue;
+            };
+            if iface != "eth0" || destination != "00000000" || mask != "00000000" {
+                continue;
+            }
+            let Ok(flags) = u32::from_str_radix(flags, 16) else {
+                continue;
+            };
+            if flags & 0x3 != 0x3 {
+                continue;
+            }
+            if gateway.len() != 8 {
+                continue;
+            }
+            // The kernel prints addresses in hex, last octet first.
+            let mut octets = [0u8; 4];
+            for (i, octet) in octets.iter_mut().enumerate() {
+                *octet = u8::from_str_radix(&gateway[6 - i * 2..8 - i * 2], 16).ok()?;
+            }
+            return Some(Ipv4Addr::from(octets));
+        }
+        None
+    }
+
     impl Test for TestNet {
         fn in_guest(self: Box<Self>) {
+            if let Some(expected) = self.expected_default_gateway {
+                assert_eq!(
+                    default_route_gateway(),
+                    Some(expected),
+                    "default route does not use {expected}"
+                );
+            }
             self.tcp_tester.run_client();
 
             println!("OK");

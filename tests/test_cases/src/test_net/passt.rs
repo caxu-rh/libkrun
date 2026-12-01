@@ -13,7 +13,7 @@ fn passt_available() -> bool {
         .unwrap_or(false)
 }
 
-fn start_passt() -> std::io::Result<OwnedFd> {
+fn start_passt(address: &str, netmask: &str, gateway: &str) -> std::io::Result<OwnedFd> {
     use std::os::fd::FromRawFd;
     use std::os::unix::process::CommandExt;
 
@@ -29,11 +29,11 @@ fn start_passt() -> std::io::Result<OwnedFd> {
         "--fd",
         &child_fd.to_string(),
         "--address",
-        "169.254.2.1",
+        address,
         "--netmask",
-        "255.255.0.0",
+        netmask,
         "--gateway",
-        "169.254.2.2",
+        gateway,
     ])
     .stdin(Stdio::null())
     .stdout(Stdio::null());
@@ -80,8 +80,30 @@ pub(crate) fn should_run() -> ShouldRun {
     ShouldRun::Yes
 }
 
+pub(crate) fn should_run_off_subnet() -> ShouldRun {
+    if let ShouldRun::No(reason) = should_run() {
+        return ShouldRun::No(reason);
+    }
+    if std::env::var_os("KRUN_NO_UNSHARE").is_some()
+        || !command_available("buildah")
+        || !command_available("unshare")
+    {
+        return ShouldRun::No("requires a private network namespace");
+    }
+    ShouldRun::Yes
+}
+
+fn command_available(command: &str) -> bool {
+    Command::new(command)
+        .arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 pub(crate) fn setup_backend(_test_setup: &TestSetup) -> anyhow::Result<krun::NetDevice> {
-    let passt_fd = start_passt()?;
+    let passt_fd = start_passt("169.254.2.1", "255.255.0.0", "169.254.2.2")?;
     let mac: [u8; 6] = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
 
     krun::NetDevice::new_unixstream_fd(
@@ -92,4 +114,50 @@ pub(crate) fn setup_backend(_test_setup: &TestSetup) -> anyhow::Result<krun::Net
         krun::NetFlags::empty(),
     )
     .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))
+}
+
+/// Like `setup_backend`, but with a gateway outside the guest's subnet. passt
+/// then announces the gateway through DHCP option 121, and the guest needs
+/// those classless routes to install its default route.
+pub(crate) fn setup_off_subnet_backend(_test_setup: &TestSetup) -> anyhow::Result<krun::NetDevice> {
+    let current_netns = std::fs::read_link("/proc/self/ns/net")?;
+    let Some(private_netns) = std::env::var_os("KRUN_TEST_PRIVATE_NETNS") else {
+        anyhow::bail!("requires the test runner's private network namespace");
+    };
+    let Some(parent_netns) = std::env::var_os("KRUN_TEST_PARENT_NETNS") else {
+        anyhow::bail!("requires the test runner's parent network namespace ID");
+    };
+    if private_netns != current_netns.as_os_str() || parent_netns == current_netns.as_os_str() {
+        anyhow::bail!("requires the test runner's private network namespace");
+    }
+    // Without an interface carrying usable IPv4 routes, passt switches to
+    // "local mode" and replaces the configured address and gateway with
+    // link-local defaults. A dummy interface gives passt a template, so the
+    // off-subnet gateway below reaches the guest.
+    run_ip(&["link", "add", "passt-dummy0", "type", "dummy"])?;
+    run_ip(&["addr", "add", "10.0.0.1/24", "dev", "passt-dummy0"])?;
+    run_ip(&["link", "set", "passt-dummy0", "up"])?;
+
+    let passt_fd = start_passt("192.0.2.2", "255.255.255.0", "198.51.100.1")?;
+    let mac: [u8; 6] = [0x5a, 0x94, 0xef, 0xe4, 0x0c, 0xee];
+
+    krun::NetDevice::new_unixstream_fd(
+        "net0",
+        passt_fd,
+        &mac,
+        crate::test_net::COMPAT_NET_FEATURES,
+        krun::NetFlags::empty(),
+    )
+    .map_err(|e| anyhow::anyhow!("NetDevice: {e:?}"))
+}
+
+fn run_ip(args: &[&str]) -> anyhow::Result<()> {
+    let status = Command::new("ip")
+        .args(args)
+        .status()
+        .map_err(|e| anyhow::anyhow!("failed to run ip {:?}: {e}", args))?;
+    if !status.success() {
+        anyhow::bail!("ip {:?} failed with {status}", args);
+    }
+    Ok(())
 }
