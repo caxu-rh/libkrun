@@ -162,6 +162,10 @@ By default libkrun strips the virtio-net header from frames the guest sends and 
 - On macOS the send buffer of a datagram socket limits the largest datagram. `new_unixgram_path` sizes its own socket; with `new_unixgram_fd`, size both ends yourself for 65562 bytes with `VNET_HDR` (65550 without).
 - The unixstream constructors reject `VNET_HDR`.
 
+### Guest network configuration
+
+When DHCP is enabled, the guest init configures `eth0` from a DHCP server. The client installs the classless static routes of DHCP option 121 (RFC 3442) when the server sends them. It falls back to the default gateway of option 3 when option 121 is absent or malformed. `passt` sends option 121 with a host route to the gateway when the gateway is outside the guest's assigned subnet; the guest needs this host route before it can install the default route.
+
 ---
 
 ## Security Considerations
